@@ -25,4 +25,16 @@ const char *ep_obf_short(const struct wgendpoint *ep);
 void format_bps_short(char *buf, size_t len, uint64_t bps);
 const char *ep_obfuscation_json(const struct wgendpoint *ep);
 
+/* Waterline P from "assymetric:N:P"; 0 when absent. */
+int ep_waterline(const char *strategy);
+/* Configured endpoint at or above the waterline (1-based endpoint_index > P). */
+bool ep_is_backup(const struct wgpeer *peer, const struct wgendpoint *ep, size_t endpoint_index);
+
+enum ep_loss_level { EP_LOSS_OK, EP_LOSS_WARN, EP_LOSS_BAD };
+/* BAD at the daemon's healthy limit (30% with throughput weighting, else 10%), WARN from a third of it. */
+enum ep_loss_level ep_loss_level(uint16_t loss_per_1k, bool throughput_weighting);
+
+/* "now", "45s", "1m22s", "1h02m", "1d01h". */
+void format_ago_short(char *buf, size_t len, long long seconds);
+
 #endif

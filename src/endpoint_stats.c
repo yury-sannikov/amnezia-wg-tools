@@ -179,3 +179,47 @@ void format_bps_short(char *buf, size_t len, uint64_t bps)
 	else
 		snprintf(buf, len, "%" PRIu64, bps);
 }
+
+int ep_waterline(const char *strategy)
+{
+	int parallel, primary;
+	if (!strategy || sscanf(strategy, "assymetric:%d:%d", &parallel, &primary) != 2 || primary < 0)
+		return 0;
+	return primary;
+}
+
+bool ep_is_backup(const struct wgpeer *peer, const struct wgendpoint *ep, size_t endpoint_index)
+{
+	int p;
+	if (!peer || !ep || !ep->is_initiator || !(peer->flags & WGPEER_HAS_ENDPOINT_STRATEGY))
+		return false;
+	p = ep_waterline(peer->endpoint_strategy);
+	return p > 0 && endpoint_index > (size_t)p;
+}
+
+enum ep_loss_level ep_loss_level(uint16_t loss_per_1k, bool throughput_weighting)
+{
+	/* Mirrors HealthyThresholdAuto / HealthyThresholdStatic in amneziawg-go. */
+	uint16_t limit = throughput_weighting ? 300 : 100;
+	if (loss_per_1k >= limit)
+		return EP_LOSS_BAD;
+	if (loss_per_1k >= limit / 3)
+		return EP_LOSS_WARN;
+	return EP_LOSS_OK;
+}
+
+void format_ago_short(char *buf, size_t len, long long s)
+{
+	if (!buf || len == 0)
+		return;
+	if (s <= 0)
+		snprintf(buf, len, "now");
+	else if (s < 60)
+		snprintf(buf, len, "%llds", s);
+	else if (s < 3600)
+		snprintf(buf, len, s % 60 ? "%lldm%02llds" : "%lldm", s / 60, s % 60);
+	else if (s < 86400)
+		snprintf(buf, len, (s % 3600) / 60 ? "%lldh%02lldm" : "%lldh", s / 3600, (s % 3600) / 60);
+	else
+		snprintf(buf, len, "%lldd%02lldh", s / 86400, (s % 86400) / 3600);
+}

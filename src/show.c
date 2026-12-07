@@ -197,9 +197,11 @@ static char *ago(const struct timespec64 *t)
 
 static const char *latest_rx_str(const struct wgendpoint *ep)
 {
+	static char buf[32];
 	if (!ep->last_received_time.tv_sec && !ep->last_received_time.tv_nsec)
 		return "never";
-	return ago(&ep->last_received_time);
+	format_ago_short(buf, sizeof(buf), (long long)(time(NULL) - ep->last_received_time.tv_sec));
+	return buf;
 }
 
 static char *every(uint16_t seconds)
@@ -279,7 +281,7 @@ static void print_ep_state_dot(uint32_t state)
 		terminal_printf(TERMINAL_FG_YELLOW "●" TERMINAL_RESET "%s", endpoint_state_string(state));
 		break;
 	default:
-		terminal_printf(TERMINAL_FG_GRAY "●" TERMINAL_RESET "%s", endpoint_state_string(state));
+		terminal_printf(TERMINAL_FG_GRAY "●%s" TERMINAL_RESET, endpoint_state_string(state));
 		break;
 	}
 }
@@ -298,24 +300,38 @@ static void print_ep_direction_arrow(const struct wgendpoint *ep)
 	}
 }
 
-static void print_ep_header(size_t index, const struct wgendpoint *ep, const char *data_ep)
+/* Dark endpoints are printed in gray, without their inner colors. */
+static bool ep_dim(const struct wgendpoint *ep)
 {
+	return ep->state == WG_EP_STATE_DARK;
+}
+
+static const char *ep_color(const struct wgendpoint *ep, const char *color)
+{
+	return ep_dim(ep) ? "" : color;
+}
+
+static void print_ep_header(size_t index, const struct wgendpoint *ep, const struct wgpeer *peer, const char *data_ep)
+{
+	bool backup = ep_is_backup(peer, ep, index);
 	terminal_printf("  " TERMINAL_BOLD "endpoint%zu" TERMINAL_RESET " ", index);
 	print_ep_state_dot(ep->state);
-	terminal_printf(" ");
+	terminal_printf(" %s", ep_dim(ep) ? TERMINAL_FG_GRAY : "");
 	print_ep_direction_arrow(ep);
 	terminal_printf("%s", data_ep);
 	if (ep->bind_port)
 		terminal_printf("#%u", ep->bind_port);
-	terminal_printf("  ");
-	if (ep->obf_type == 1)
-		terminal_printf(TERMINAL_FG_GREEN "%s" TERMINAL_RESET, ep_obf_short(ep));
-	else
-		terminal_printf(TERMINAL_FG_GREEN "he" TERMINAL_RESET);
-	terminal_printf("  " TERMINAL_BOLD "rx" TERMINAL_RESET ":%s", latest_rx_str(ep));
-	if (ep->tx_rank > 0)
+	terminal_printf("  %s%s%s", ep_color(ep, TERMINAL_FG_GREEN), ep->obf_type == 1 ? ep_obf_short(ep) : "he",
+			ep_color(ep, TERMINAL_RESET));
+	terminal_printf("  %srx%s:%s", ep_color(ep, TERMINAL_BOLD), ep_color(ep, TERMINAL_RESET), latest_rx_str(ep));
+	/* A selected backup means traffic failed over: the one case shown in red. */
+	if (backup && ep->tx_rank > 0)
+		terminal_printf("  " TERMINAL_FG_RED "backup sel#%u" TERMINAL_RESET, ep->tx_rank);
+	else if (backup)
+		terminal_printf("  backup");
+	else if (ep->tx_rank > 0)
 		terminal_printf("  sel#%u", ep->tx_rank);
-	terminal_printf("\n");
+	terminal_printf(TERMINAL_RESET "\n");
 }
 
 #define EP_SHOW_RTT_LEN     64
@@ -329,7 +345,6 @@ static void print_ep_metrics(const struct wgendpoint *ep, const struct wgpeer *p
 	double static_w = ep_static_weight(ep);
 	double share_pct;
 	bool show_share = ep_selected_share_pct(ep, peer, endpoint_index, &share_pct);
-	bool auto_w = peer && (peer->flags & WGPEER_HAS_THROUGHPUT_WEIGHTING) && peer->throughput_weighting;
 	char rtt_plain[EP_SHOW_RTT_LEN], weight_plain[EP_SHOW_WEIGHT_LEN];
 	char cap_plain[EP_SHOW_CAP_LEN], tx_plain[EP_SHOW_XFER_LEN], rx_plain[EP_SHOW_XFER_LEN];
 	char fast_buf[EP_SHOW_BPS_LEN], btl_buf[EP_SHOW_BPS_LEN];
@@ -340,8 +355,6 @@ static void print_ep_metrics(const struct wgendpoint *ep, const struct wgpeer *p
 	woff = (size_t)snprintf(weight_plain, sizeof(weight_plain), "w%.2f", static_w);
 	if (ep->has_computed_weight && fabs(ep->computed_weight - static_w) > 0.005)
 		woff += (size_t)snprintf(weight_plain + woff, sizeof(weight_plain) - woff, "→%.2f", ep->computed_weight);
-	if (auto_w)
-		woff += (size_t)snprintf(weight_plain + woff, sizeof(weight_plain) - woff, "[auto]");
 	if (show_share)
 		woff += (size_t)snprintf(weight_plain + woff, sizeof(weight_plain) - woff, "(%.0f%%)", share_pct);
 
@@ -357,8 +370,8 @@ static void print_ep_metrics(const struct wgendpoint *ep, const struct wgpeer *p
 	format_bytes_plain(rx_plain, sizeof(rx_plain), ep->rx_bytes);
 
 	/* Fixed columns so cap and xfer align across endpoints (plain text, no ANSI in widths). */
-	terminal_printf("    %-10s  %-28s  cap %-18s  ↑%-10s ↓%-10s\n",
-			rtt_plain, weight_plain, cap_plain, tx_plain, rx_plain);
+	terminal_printf("%s    %-10s  %-28s  cap %-18s  ↑%-10s ↓%-10s" TERMINAL_RESET "\n",
+			ep_dim(ep) ? TERMINAL_FG_GRAY : "", rtt_plain, weight_plain, cap_plain, tx_plain, rx_plain);
 }
 
 /* Map loss_per_1k (0..1000) to Braille (U+28xx). */
@@ -418,8 +431,24 @@ static void loss_to_braille_utf8(char buf[4], uint16_t loss_per_1k)
 	}
 }
 
+static const char *loss_color(const struct wgendpoint *ep, const struct wgpeer *peer, uint16_t loss)
+{
+	bool auto_w = peer && (peer->flags & WGPEER_HAS_THROUGHPUT_WEIGHTING) && peer->throughput_weighting;
+
+	if (ep_dim(ep))
+		return "";
+	switch (ep_loss_level(loss, auto_w)) {
+	case EP_LOSS_BAD:
+		return TERMINAL_FG_RED;
+	case EP_LOSS_WARN:
+		return TERMINAL_FG_YELLOW;
+	default:
+		return TERMINAL_FG_GREEN;
+	}
+}
+
 static void print_loss_side(const char *label, bool has_value, uint16_t value,
-			    const uint16_t *history, size_t len)
+			    const uint16_t *history, size_t len, const char *color)
 {
 	char braille[4];
 	size_t i;
@@ -433,7 +462,7 @@ static void print_loss_side(const char *label, bool has_value, uint16_t value,
 	}
 	if (value > 1000)
 		value = 1000;
-	terminal_printf("%4u  ", (unsigned int)value);
+	terminal_printf("%s%4u%s  ", color, (unsigned int)value, color[0] ? TERMINAL_RESET : "");
 	for (i = 0; i < len; i++) {
 		loss_to_braille_utf8(braille, history[i]);
 		terminal_printf("%s", braille);
@@ -442,18 +471,20 @@ static void print_loss_side(const char *label, bool has_value, uint16_t value,
 		terminal_printf(" ");
 }
 
-static void print_ep_loss_pair(const struct wgendpoint *ep)
+static void print_ep_loss_pair(const struct wgendpoint *ep, const struct wgpeer *peer)
 {
 	bool has_tx = ep->has_avg_loss || ep->loss_history_len > 0;
 	uint16_t rx_avg;
 	bool has_rx;
 
 	has_rx = ep_peer_loss_avg(ep, &rx_avg);
+	terminal_printf("%s    ", ep_dim(ep) ? TERMINAL_FG_GRAY : "");
+	print_loss_side("tx", has_tx, ep->avg_loss, ep->loss_history, ep->loss_history_len,
+			loss_color(ep, peer, ep->avg_loss));
 	terminal_printf("    ");
-	print_loss_side("tx", has_tx, ep->avg_loss, ep->loss_history, ep->loss_history_len);
-	terminal_printf("    ");
-	print_loss_side("rx", has_rx, rx_avg, ep->peer_loss_history, ep->peer_loss_history_len);
-	terminal_printf("\n");
+	print_loss_side("rx", has_rx, rx_avg, ep->peer_loss_history, ep->peer_loss_history_len,
+			loss_color(ep, peer, rx_avg));
+	terminal_printf(TERMINAL_RESET "\n");
 }
 
 static const char *COMMAND_NAME;
@@ -561,16 +592,18 @@ static void pretty_print(struct wgdevice *device)
 			}
 		}
 		if (peer->flags & WGPEER_HAS_ENDPOINT_STRATEGY && peer->endpoint_strategy)
-			terminal_printf("  " TERMINAL_BOLD "endpoint strategy" TERMINAL_RESET ": %s\n", peer->endpoint_strategy);
+			terminal_printf("  " TERMINAL_BOLD "endpoint strategy" TERMINAL_RESET ": %s%s\n", peer->endpoint_strategy,
+					(peer->flags & WGPEER_HAS_THROUGHPUT_WEIGHTING) && peer->throughput_weighting ?
+						", throughput weighting" : "");
 		for (size_t i = 0; i < peer->endpoints_len; i++) {
 			struct wgendpoint *ep = &peer->endpoints[i];
 			if (ep->addr.ss_family == AF_INET || ep->addr.ss_family == AF_INET6) {
 				char data_ep[4096 + 512 + 4];
 				strncpy(data_ep, endpoint((struct sockaddr *)&ep->addr), sizeof(data_ep) - 1);
 				data_ep[sizeof(data_ep) - 1] = '\0';
-				print_ep_header(i + 1, ep, data_ep);
+				print_ep_header(i + 1, ep, peer, data_ep);
 				print_ep_metrics(ep, peer, i + 1);
-				print_ep_loss_pair(ep);
+				print_ep_loss_pair(ep, peer);
 			}
 		}
 		terminal_printf("  " TERMINAL_BOLD "allowed ips" TERMINAL_RESET ": ");
