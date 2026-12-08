@@ -223,3 +223,24 @@ void format_ago_short(char *buf, size_t len, long long s)
 	else
 		snprintf(buf, len, "%lldd%02lldh", s / 86400, (s % 86400) / 3600);
 }
+bool ep_metric_id(char *buf, size_t len, const char *iface, const uint8_t *peer_key, const struct wgendpoint *ep)
+{
+	uint16_t port = ep->is_initiator ? ep->bind_port : ep->remote_bind_port;
+	size_t iface_len = strlen(iface);
+	int w;
+	if (!port)
+		return false;
+	w = snprintf(buf, len, "%s_%02x%02x_%s_p%u", iface, peer_key[0], peer_key[1],
+		     ep->is_initiator ? "out" : "in", port);
+	if (w < 0 || (size_t)w >= len)
+		return false;
+	/* Home Assistant object ids are [a-z0-9_]; only the interface can break that. */
+	for (size_t i = 0; i < iface_len; i++) {
+		char c = buf[i];
+		if (c >= 'A' && c <= 'Z')
+			buf[i] = c - 'A' + 'a';
+		else if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')))
+			buf[i] = '_';
+	}
+	return true;
+}

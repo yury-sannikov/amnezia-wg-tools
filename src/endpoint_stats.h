@@ -34,6 +34,10 @@ enum ep_loss_level { EP_LOSS_OK, EP_LOSS_WARN, EP_LOSS_BAD };
 /* BAD at the daemon's healthy limit (30% with throughput weighting, else 10%), WARN from a third of it. */
 enum ep_loss_level ep_loss_level(uint16_t loss_per_1k, bool throughput_weighting);
 
+/* "wg0_3fa2_in_p36215": interface, first 2 bytes of the peer key, in/out,
+ * and the path's port (the peer's bind for in, ours for out). Only
+ * [a-z0-9_]. False while that port is 0. */
+bool ep_metric_id(char *buf, size_t len, const char *iface, const uint8_t *peer_key, const struct wgendpoint *ep);
 /* "now", "45s", "1m22s", "1h02m", "1d01h". */
 void format_ago_short(char *buf, size_t len, long long seconds);
 

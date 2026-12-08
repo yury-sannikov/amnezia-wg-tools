@@ -99,9 +99,11 @@ static void json_print_loss_history(const uint16_t *history, size_t len)
 	printf("]");
 }
 
-static void print_endpoint_json(const struct wgendpoint *ep, const struct wgpeer *peer, size_t endpoint_index, time_t now)
+static void print_endpoint_json(const struct wgendpoint *ep, const struct wgpeer *peer, size_t endpoint_index, time_t now,
+				const char *iface)
 {
 	const char *ep_str = NULL;
+	char metric_id[64];
 	double share_pct;
 	bool has_share = ep_selected_share_pct(ep, peer, endpoint_index, &share_pct);
 	uint16_t rx_avg;
@@ -116,6 +118,16 @@ static void print_endpoint_json(const struct wgendpoint *ep, const struct wgpeer
 	printf(",\n");
 	printf("        \"direction\": \"%s\",\n", ep->is_initiator ? "initiator" : "responder");
 	printf("        \"bind_port\": %u,\n", ep->bind_port);
+	if (ep->is_initiator)
+		printf("        \"remote_bind_port\": null,\n");
+	else
+		printf("        \"remote_bind_port\": %u,\n", ep->remote_bind_port);
+	printf("        \"endpoint_metric\": ");
+	if (ep_metric_id(metric_id, sizeof(metric_id), iface, peer->public_key, ep))
+		json_string(metric_id);
+	else
+		printf("null");
+	printf(",\n");
 	printf("        \"state\": \"%s\",\n", state_str(ep->state));
 
 	if (ep->last_received_time.tv_sec > 0 && now >= ep->last_received_time.tv_sec)
@@ -190,7 +202,7 @@ static void print_endpoint_json(const struct wgendpoint *ep, const struct wgpeer
 	printf("        }\n");
 }
 
-static void print_peer_json(const struct wgpeer *peer, bool first_peer)
+static void print_peer_json(const struct wgpeer *peer, bool first_peer, const char *iface)
 {
 	time_t now = time(NULL);
 
@@ -250,7 +262,7 @@ static void print_peer_json(const struct wgpeer *peer, bool first_peer)
 		if (i > 0)
 			printf(",\n");
 		printf("      {\n");
-		print_endpoint_json(&peer->endpoints[i], peer, i + 1, now);
+		print_endpoint_json(&peer->endpoints[i], peer, i + 1, now, iface);
 		printf("      }");
 	}
 	if (peer->endpoints_len)
@@ -294,7 +306,7 @@ int metrics_main(int argc, const char *argv[])
 			if (strncmp(b64, peer_prefix, strlen(peer_prefix)) != 0)
 				continue;
 		}
-		print_peer_json(peer, first);
+		print_peer_json(peer, first, device->name);
 		first = false;
 	}
 	if (!first)
